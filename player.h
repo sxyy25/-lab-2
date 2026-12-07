@@ -2,14 +2,16 @@
 #define PLAYER_H
 
 #include "utils.h"
+#include "entity.h"
 
 /* --- стартовые характеристики --- */
 #define START_HP       100
 #define START_STAMINA  50
 #define START_GOLD     20
+/* attack/defense и ACTION_STAMINA_COST описаны в entity.h */
 
 /* =========================================================
-   ВАРИАНТ 5: АМУЛЕТЫ И РЕЛИКВИИ
+   ВАРИАНТ 5 (ЛАБ. 5): АМУЛЕТЫ И РЕЛИКВИИ
    ========================================================= */
 enum RelicEffect {
     RELIC_NONE = 0,
@@ -18,22 +20,22 @@ enum RelicEffect {
     RELIC_TROLL_STONE      /* Камень тролля    */
 };
 
-#define RELIC_KINDS_COUNT    3    /* сколько видов реликвий (без NONE) */
-#define RELIC_SELL_PRICE     25   /* цена продажи находки на месте     */
-#define RELIC_FIND_CHANCE_PCT 20  /* шанс найти реликвию на этаже, %   */
-#define RELIC_NAME_LEN       32
+#define RELIC_KINDS_COUNT      3
+#define RELIC_SELL_PRICE       25
+#define RELIC_FIND_CHANCE_PCT  20
+#define RELIC_NAME_LEN         32
 
-#define RING_STEP_COST       2    /* шаг с Кольцом жадности */
-#define RING_GOLD_MULT       2    /* золото за этаж x2      */
-#define BOOTS_FLOOR_COST     1    /* переход этажа с Сапогами */
-#define TROLL_HEAL_PER_STEP  1    /* HP за шаг от Камня тролля */
+#define RING_STEP_COST       2
+#define RING_GOLD_MULT       2
+#define BOOTS_FLOOR_COST     1
+#define TROLL_HEAL_PER_STEP  1
 
 struct Relic {
     enum RelicEffect effect;
     char name[RELIC_NAME_LEN];
 };
 
-/* --- структура персонажа (лаб. 5) --- */
+/* --- структура персонажа --- */
 struct Player {
     char name[MAX_FARMER_NAME];
     int hp;
@@ -41,23 +43,28 @@ struct Player {
     int stamina;
     int max_stamina;
     int gold;
-    int x, y;                    /* координаты на карте приключения */
+    int x, y;
     int inventory[INVENTORY_SIZE];
-    struct Relic relic;          /* слот под один активный талисман */
+    struct Relic relic;
+    /* --- лаб. 6: боевые параметры --- */
+    int attack;         /* базовая сила удара/добычи */
+    int defense;        /* базовая защита */
+    int buff_attack;    /* эффект фонтана, до конца этажа */
+    int buff_defense;
 };
 
-/* --- игровое состояние (время мира + указатель на героя) --- */
+/* --- игровое состояние --- */
 struct GameState {
     int day;
     int hour;
     struct Player *player;
 };
 
-/* --- жизненный цикл героя --- */
+/* --- жизненный цикл --- */
 struct Player *player_create(void);
 void player_free(struct Player **player);
 
-/* --- карточка и инвентарь --- */
+/* --- карточка, инвентарь, дневник --- */
 void player_print_card(const struct Player *player, int day, int hour,
                        const char item_names[][MAX_NAME_LEN]);
 void player_print_inventory(const struct Player *player,
@@ -67,6 +74,17 @@ int  player_find_item_id_by_name(const char item_names[][MAX_NAME_LEN],
                                  const char *target_name);
 void player_write_diary(const struct Player *player, int day, int hour,
                         const char item_names[][MAX_NAME_LEN]);
+int  player_add_item(struct Player *player, int item_id);
+
+/* --- боевые параметры и эффекты фонтана --- */
+int  player_effective_attack(const struct Player *player);
+int  player_effective_defense(const struct Player *player);
+void player_reset_floor_buffs(struct Player *player);
+
+/* --- журнал похода (лаб. 6) --- */
+void adventure_log_to_diary(const struct Player *player, int day,
+                            int floor_depth, int resources_mined,
+                            int monsters_defeated);
 
 /* --- реликвии --- */
 const char *relic_name_by_effect(enum RelicEffect effect);

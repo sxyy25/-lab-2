@@ -27,6 +27,12 @@ struct Player *player_create(void)
     p->x = 0;
     p->y = 0;
 
+    /* лаб. 6: боевые параметры */
+    p->attack = START_ATTACK;
+    p->defense = START_DEFENSE;
+    p->buff_attack = 0;
+    p->buff_defense = 0;
+
     p->relic.effect = RELIC_NONE;
     p->relic.name[0] = '\0';
 
@@ -66,6 +72,9 @@ void player_print_card(const struct Player *player, int day, int hour,
     printf("Здоровье:     %d/%d\n", player->hp, player->max_hp);
     printf("Выносливость: %d/%d\n", player->stamina, player->max_stamina);
     printf("Золото:       %d\n", player->gold);
+    printf("Атака/Защита: %d/%d (+%d/%d от фонтана)\n",
+           player->attack, player->defense,
+           player->buff_attack, player->buff_defense);
 
     if (player->relic.effect == RELIC_NONE)
         printf("Талисман:     нет\n");
@@ -145,7 +154,60 @@ void player_write_diary(const struct Player *player, int day, int hour,
     fclose(file);
 }
 
-/* ================= реликвии (вариант 5) ================= */
+/* ================= лаб. 6: боевые параметры ================= */
+
+int player_effective_attack(const struct Player *player)
+{
+    return player->attack + player->buff_attack;
+}
+
+int player_effective_defense(const struct Player *player)
+{
+    return player->defense + player->buff_defense;
+}
+
+void player_reset_floor_buffs(struct Player *player)
+{
+    player->buff_attack = 0;
+    player->buff_defense = 0;
+}
+
+/* Первый свободный слот (равный 0 = ITEM_EMPTY). 1 — успех, 0 — рюкзак полон */
+int player_add_item(struct Player *player, int item_id)
+{
+    int i = 0;
+
+    for (i = 0; i < INVENTORY_SIZE; i++)
+        if (player->inventory[i] == ITEM_EMPTY) {
+            player->inventory[i] = item_id;
+            return 1;
+        }
+    return 0;
+}
+
+/* --- журнал походов: дозапись отчёта в diary.txt --- */
+void adventure_log_to_diary(const struct Player *player, int day,
+                            int floor_depth, int resources_mined,
+                            int monsters_defeated)
+{
+    FILE *file = fopen(DIARY_FILE, "a");
+
+    if (file == NULL) {
+        printf("Ошибка: не удалось открыть файл %s!\n", DIARY_FILE);
+        return;
+    }
+
+    fprintf(file, "--- Отчёт о вылазке ---\n");
+    fprintf(file, "Герой: %s | День %d | Этаж: %d\n",
+            player->name, day, floor_depth);
+    fprintf(file, "Добыто ресурсов: %d | Побеждено монстров: %d\n",
+            resources_mined, monsters_defeated);
+    fprintf(file, "Золото после похода: %d\n", player->gold);
+    fprintf(file, "------------------------\n\n");
+    fclose(file);
+}
+
+/* ================= реликвии (вариант 5 лаб. 5) ================= */
 
 const char *relic_name_by_effect(enum RelicEffect effect)
 {
@@ -214,6 +276,26 @@ int relic_step_cost(const struct Relic *relic)
     if (relic->effect == RELIC_RING_OF_GREED)
         return RING_STEP_COST;
     return 1;
+}
+
+int relic_floor_cost(const struct Relic *relic)
+{
+    if (relic->effect == RELIC_SWIFT_BOOTS)
+        return BOOTS_FLOOR_COST;
+    return 5;
+}
+
+int relic_gold_multiplier(const struct Relic *relic)
+{
+    if (relic->effect == RELIC_RING_OF_GREED)
+        return RING_GOLD_MULT;
+    return 1;
+}
+
+void relic_troll_heal(const struct Relic *relic, struct Player *player)
+{
+    if (relic->effect == RELIC_TROLL_STONE && player->hp < player->max_hp)
+        player->hp += TROLL_HEAL_PER_STEP;
 }
 
 int relic_floor_cost(const struct Relic *relic)

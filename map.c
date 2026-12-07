@@ -3,6 +3,7 @@
 #include <string.h>
 #include <ctype.h>
 #include "map.h"
+#include "utils.h"
 
 /* ==================== память ==================== */
 
@@ -22,8 +23,9 @@ struct Map *map_create(int height, int width)
     m->up_x = 0;   m->up_y = 0;
     m->down_x = 0; m->down_y = 0;
     m->vis_radius = 0;
+    m->entities = NULL;
+    m->entity_count = 0;
 
-    /* malloc — под массив указателей (заполним сразу же) */
     m->cells = (char **)malloc((size_t)height * sizeof(char *));
     if (m->cells == NULL) {
         printf("Ошибка: не удалось выделить память под строки карты!\n");
@@ -31,7 +33,6 @@ struct Map *map_create(int height, int width)
         return NULL;
     }
 
-    /* calloc — под сами строки: чистая память без мусора */
     for (i = 0; i < height; i++) {
         m->cells[i] = (char *)calloc((size_t)width, sizeof(char));
         if (m->cells[i] == NULL) {
@@ -55,6 +56,8 @@ void map_free(struct Map **map)
         return;
 
     m = *map;
+    entities_free(&m->entities, &m->entity_count); /* сначала сущности */
+
     if (m->cells != NULL) {
         for (i = 0; i < m->height; i++)
             free(m->cells[i]);
@@ -67,30 +70,17 @@ void map_free(struct Map **map)
 
 /* ==================== генерация ==================== */
 
-/* Стены по периметру + препятствия плотностью 15-30% внутри */
+/* Рамка стен + пустой пол. Препятствия теперь — живые сущности. */
 static void map_fill(struct Map *m)
 {
-    int obstacle_pct = OBST_MIN_PCT + rand() % (OBST_MAX_PCT - OBST_MIN_PCT + 1);
     int x = 0, y = 0;
 
     for (y = 0; y < m->height; y++) {
         for (x = 0; x < m->width; x++) {
             if (y == 0 || y == m->height - 1 || x == 0 || x == m->width - 1)
-                m->cells[y][x] = CELL_WALL;      /* замкнутая граница */
+                m->cells[y][x] = CELL_WALL;
             else
                 m->cells[y][x] = CELL_EMPTY;
-        }
-    }
-
-    /* препятствия — только во внутреннем пространстве */
-    for (y = 1; y < m->height - 1; y++) {
-        for (x = 1; x < m->width - 1; x++) {
-            if (rand() % 100 < obstacle_pct) {
-                if (rand() % 2 == 0)
-                    m->cells[y][x] = CELL_RUBBLE;
-                else
-                    m->cells[y][x] = CELL_BLOCKAGE;
-            }
         }
     }
 }
@@ -124,7 +114,6 @@ static int place_stair_up(struct Map *m, int near_x, int near_y, int *ux, int *u
 {
     int dx = 0, dy = 0, r = 0;
 
-    /* сначала 8 соседей точки старта */
     for (dy = -1; dy <= 1; dy++) {
         for (dx = -1; dx <= 1; dx++) {
             int nx = near_x + dx;
@@ -142,7 +131,6 @@ static int place_stair_up(struct Map *m, int near_x, int near_y, int *ux, int *u
         }
     }
 
-    /* затем спиральный поиск по радиусу */
     for (r = 2; r < m->width + m->height; r++) {
         for (dy = -r; dy <= r; dy++) {
             for (dx = -r; dx <= r; dx++) {
@@ -203,16 +191,26 @@ void map_render(const struct Map *map, int hero_x, int hero_y)
         for (x = 0; x < map->width; x++) {
             int dist_x = x - hero_x;
             int dist_y = y - hero_y;
+            int idx = 0;
 
             if (dist_x < 0) dist_x = -dist_x;
             if (dist_y < 0) dist_y = -dist_y;
 
-            if (dist_x > map->vis_radius || dist_y > map->vis_radius)
+            if (dist_x > map->vis_radius || dist_y > map->vis_radius) {
                 putchar(CELL_UNKNOWN);
-            else if (x == hero_x && y == hero_y)
+                continue;
+            }
+            if (x == hero_x && y == hero_y) {
                 putchar(CELL_HERO);
-            else
-                putchar(map->cells[y][x]);
+                continue;
+            }
+            /* живая сущность рисуется поверх клетки */
+            idx = entity_find_at(map, x, y);
+            if (idx != -1) {
+                putchar(map->entities[idx].symbol);
+                continue;
+            }
+            putchar(map->cells[y][x]);
         }
         putchar('\n');
     }
@@ -238,7 +236,7 @@ static enum Direction read_direction(void)
             if (c == CMD_RIGHT) return DIR_RIGHT;
             if (c == CMD_HOME)  return DIR_QUIT;
             if (c != ' ' && c != '\t' && c != '\n' && c != '\r')
-                break; /* первый осмысленный, но неверный символ */
+                break;
         }
         printf("Такого направления нет! Доступны W, A, S, D, Q.\n");
     }
@@ -260,7 +258,12 @@ static void spawn_new_floor(struct Map **map, struct Player *player)
     if (!map_generate_floor(*map, player)) {
         printf("Новый этаж оказался непригодным для жизни. Эвакуация!\n");
         map_free(map);
+        return;
     }
+    (*map)->vis_radius = VIS_MIN_RADIUS
+                       + rand() % (VIS_MAX_RADIUS - VIS_MIN_RADIUS + 1);
+    entities_spawn(*map, player->x, player->y);
+    player_reset_floor_buffs(player); /* эффекты фонтана не переживают этаж */
 }
 
 static void print_hud(const struct GameState *state, const struct Map *map)
@@ -275,6 +278,7 @@ static void print_hud(const struct GameState *state, const struct Map *map)
            state->hour);
 }
 
+/* Обморок: домой, утро следующего дня, восстановление */
 static int go_faint(struct GameState *state)
 {
     struct Player *p = state->player;
@@ -282,6 +286,13 @@ static int go_faint(struct GameState *state)
     printf("\n!!! Герой падает без сил! Спасательная служба доставляет его домой. !!!\n");
     p->gold /= FAINT_GOLD_DIVISOR;
     printf("За услуги забрана половина золота. Осталось: %d\n", p->gold);
+
+    state->day++;
+    state->hour = DAY_START_HOUR;
+    p->hp = p->max_hp;
+    p->stamina = p->max_stamina;
+    printf("Вы очнулись дома утром дня %d, %02d:00. Силы восстановлены.\n",
+           state->day, state->hour);
     return 1;
 }
 
@@ -292,6 +303,9 @@ void run_adventure(struct GameState *state)
     enum Direction dir = DIR_NONE;
     int faint = 0;
     int left_safely = 0;
+    int resources_mined = 0;
+    int monsters_defeated = 0;
+    int floor_depth = 1;
 
     /* --- допуск к походу --- */
     if (p == NULL) {
@@ -322,21 +336,27 @@ void run_adventure(struct GameState *state)
             map_free(&map);
             return;
         }
-        map->vis_radius = VIS_MIN_RADIUS + rand() % (VIS_MAX_RADIUS - VIS_MIN_RADIUS + 1);
+        map->vis_radius = VIS_MIN_RADIUS
+                        + rand() % (VIS_MAX_RADIUS - VIS_MIN_RADIUS + 1);
+        if (!entities_spawn(map, p->x, p->y))
+            printf("Этаж пуст — ни одного объекта не появилось.\n");
+        player_reset_floor_buffs(p);
     }
 
     printf("\nВы спускаетесь в подземелье! Радиус видимости: %d\n", map->vis_radius);
-    printf("Легенда: # — стена, R — обломки, B — завал, D — вниз, U — наверх, @ — вы, ? — туман.\n");
-    printf("На U нажмите Q, чтобы вернуться домой. Реликвия: %s\n",
+    printf("Легенда: # — стена, R — обломки, B — завал, + — целебный куст,\n");
+    printf("         M — монстр, F — фонтан, * — кристалл крови,\n");
+    printf("         D — вниз, U — наверх, @ — вы, ? — туман.\n");
+    printf("R и B разбираются (2 выносливости за удар): из обломков падает Дерево,\n");
+    printf("из завала — Камень. На M — бой.\n");
+    printf("Реликвия: %s\n",
            p->relic.effect == RELIC_NONE ? "нет" : p->relic.name);
 
-    /* --- главный цикл похода --- */
-    while (!faint && !left_safely) {
-        int nx = p->x, ny = p->y;
+    /* --- игровой цикл: Input -> Update -> Render --- */
+    do {
+        char event[EVENT_MSG_LEN] = "";
 
-        print_hud(state, map);
-        map_render(map, p->x, p->y);
-
+        /* ---------- INPUT ---------- */
         dir = read_direction();
 
         if (dir == DIR_QUIT) {
@@ -350,76 +370,122 @@ void run_adventure(struct GameState *state)
             continue;
         }
 
-        switch (dir) {
-        case DIR_UP:    ny = p->y - 1; nx = p->x;     break;
-        case DIR_DOWN:  ny = p->y + 1; nx = p->x;     break;
-        case DIR_LEFT:  nx = p->x - 1; ny = p->y;     break;
-        case DIR_RIGHT: nx = p->x + 1; ny = p->y;     break;
-        default:        continue;
-        }
+        /* ---------- UPDATE ---------- */
+        {
+            int nx = p->x, ny = p->y;
+            int idx = 0;
 
-        if (nx < 0 || nx >= map->width || ny < 0 || ny >= map->height) {
-            printf("Впереди стена подземелья! Дальше пути нет.\n");
-            continue;
-        }
-        if (!is_walkable(map->cells[ny][nx])) {
-            printf("Дальше не пройти — на пути %c!\n", map->cells[ny][nx]);
-            continue;
-        }
+            switch (dir) {
+            case DIR_UP:    ny = p->y - 1; nx = p->x;     break;
+            case DIR_DOWN:  ny = p->y + 1; nx = p->x;     break;
+            case DIR_LEFT:  nx = p->x - 1; ny = p->y;     break;
+            case DIR_RIGHT: nx = p->x + 1; ny = p->y;     break;
+            default: continue;
+            }
 
-        /* успешный шаг */
-        p->x = nx;
-        p->y = ny;
-        p->stamina -= relic_step_cost(&p->relic);
-        relic_troll_heal(&p->relic, p);
+            if (nx < 0 || nx >= map->width || ny < 0 || ny >= map->height) {
+                snprintf(event, sizeof(event),
+                         "Впереди стена подземелья! Дальше пути нет.");
+            } else {
+                idx = entity_find_at(map, nx, ny);
 
-        if (p->stamina <= 0) {
-            p->stamina = 0;
-            faint = go_faint(state);
-            break;
-        }
+                if (idx != -1) {
+                    struct Entity *ent = &map->entities[idx];
+                    int should_move = 0;
 
-        /* герой встал на лестницу вниз — переход на новый этаж */
-        if (map->cells[ny][nx] == CELL_STAIR_DOWN) {
-            int gold_gain = 0;
+                    /* активное действие на месте: рубка или бой */
+                    p->stamina -= ACTION_STAMINA_COST;
 
-            map->floors_passed++;
-            printf("\nВы спускаетесь по лестнице D... Глубина: %d\n",
-                   map->floors_passed + 1);
+                    should_move = entity_interact(map, ent, p,
+                                                  event, sizeof(event));
 
-            /* расход сил на переход (Сапоги-скороходы = 1) */
-            p->stamina -= relic_floor_cost(&p->relic);
-            if (p->stamina <= 0) {
+                    if (!ent->is_alive) {
+                        if (ent->type == ENT_RUBBLE || ent->type == ENT_BLOCKAGE)
+                            resources_mined++;
+                        if (ent->type == ENT_MONSTER)
+                            monsters_defeated++;
+                    }
+
+                    if (should_move) {
+                        p->x = nx;
+                        p->y = ny;
+                        p->stamina -= relic_step_cost(&p->relic);
+                        relic_troll_heal(&p->relic, p);
+                    }
+                } else {
+                    /* пустая клетка или лестница — обычный шаг */
+                    p->x = nx;
+                    p->y = ny;
+                    p->stamina -= relic_step_cost(&p->relic);
+                    relic_troll_heal(&p->relic, p);
+                    snprintf(event, sizeof(event), "Вы сделали шаг.");
+
+                    if (map->cells[ny][nx] == CELL_STAIR_DOWN) {
+                        int gold_gain = 0;
+
+                        map->floors_passed++;
+                        floor_depth = map->floors_passed + 1;
+                        printf("\nВы спускаетесь по лестнице D... Глубина: %d\n",
+                               floor_depth);
+
+                        p->stamina -= relic_floor_cost(&p->relic);
+                        if (p->stamina <= 0) {
+                            p->stamina = 0;
+                            faint = go_faint(state);
+                        }
+
+                        if (!faint) {
+                            add_hours(&state->day, &state->hour, FLOOR_TIME_COST);
+                            if (state->hour == NIGHT_HOUR) {
+                                printf("Стрелки часов дошли до %02d:00 ночи...\n",
+                                       NIGHT_HOUR);
+                                faint = go_faint(state);
+                            }
+                        }
+
+                        if (!faint) {
+                            gold_gain = BASE_GOLD_REWARD * map->floors_passed
+                                      * relic_gold_multiplier(&p->relic);
+                            p->gold += gold_gain;
+                            printf("Награда за этаж: +%d золота (всего: %d)\n",
+                                   gold_gain, p->gold);
+
+                            spawn_new_floor(&map, p);
+                            if (map == NULL)
+                                return;
+
+                            if (rand() % 100 < RELIC_FIND_CHANCE_PCT)
+                                relic_offer_choice(p);
+                        }
+                    }
+                }
+            }
+
+            /* проверки состояния героя после хода */
+            if (!faint && p->hp <= 0) {
+                p->hp = 0;
+                faint = go_faint(state);
+            }
+            if (!faint && p->stamina <= 0) {
                 p->stamina = 0;
                 faint = go_faint(state);
-                break;
             }
-
-            /* время +1 час */
-            add_hours(&state->day, &state->hour, FLOOR_TIME_COST);
-            if (state->hour == NIGHT_HOUR) {
-                printf("Стрелки часов дошли до %02d:00 ночи...\n", NIGHT_HOUR);
-                faint = go_faint(state);
-                break;
-            }
-
-            /* награда за этаж */
-            gold_gain = BASE_GOLD_REWARD * map->floors_passed *
-                        relic_gold_multiplier(&p->relic);
-            p->gold += gold_gain;
-            printf("Награда за этаж: +%d золота (всего: %d)\n",
-                   gold_gain, p->gold);
-
-            /* новый этаж: старая память освобождается */
-            spawn_new_floor(&map, p);
-            if (map == NULL)
-                return;
-
-            /* шанс 20% найти реликвию (вариант 5) */
-            if (rand() % 100 < RELIC_FIND_CHANCE_PCT)
-                relic_offer_choice(p);
         }
-    }
+
+        /* ---------- RENDER ---------- */
+        if (!faint && !left_safely) {
+            print_hud(state, map);
+            map_render(map, p->x, p->y);
+            printf("Событие: %s\n", event);
+        }
+
+    } while (!faint && !left_safely);
+
+    /* --- дозапись отчёта в дневник --- */
+    adventure_log_to_diary(p, state->day, floor_depth,
+                           resources_mined, monsters_defeated);
+    printf("Отчёт о вылазке записан в %s (ресурсов: %d, монстров: %d)\n",
+           DIARY_FILE, resources_mined, monsters_defeated);
 
     map_free(&map);
 }
