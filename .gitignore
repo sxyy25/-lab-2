@@ -1,0 +1,8 @@
+*.exe
+*.o
+*.out
+.vscode/
+autosave.txt
+save.bak
+diary.txt
+logs/
